@@ -1,8 +1,7 @@
 import { cache } from "react";
-import matchesData from "@/data/matches.json";
 import { sql } from "@/lib/db";
-import type { Match } from "@/lib/types";
-import { codeForTeamName } from "@/lib/worldcup-live";
+import { getResolvedMatches } from "@/lib/matches";
+import { codeForTeamName } from "@/lib/worldcup-feed";
 
 /**
  * Live + final match results, from The Odds API's `/scores` endpoint
@@ -42,30 +41,36 @@ function pairKey(codeA: string, codeB: string): string {
   return [codeA, codeB].sort().join("|");
 }
 
-// Resolved-team code pair -> { matchId, team1Code } so we can align a scores
-// event's home/away team to our team1/team2 orientation (mirrors odds.ts).
-const PAIR_INDEX: Map<string, { matchId: string; team1Code: string }> = (() => {
-  const map = new Map<string, { matchId: string; team1Code: string }>();
-  for (const m of matchesData as Match[]) {
+interface ScoreIndexes {
+  // Resolved-team code pair -> { matchId, team1Code } so we can align a scores
+  // event's home/away team to our team1/team2 orientation (mirrors odds.ts).
+  pair: Map<string, { matchId: string; team1Code: string }>;
+  // Our matchId -> resolved code pair, for re-keying results by pair (overlay).
+  codesByMatch: Map<string, { team1Code: string; team2Code: string }>;
+}
+
+// Built from the RESOLVED fixtures so knockout matchups (resolved from the live
+// feed) get scored and persisted too, not just the group stage. React-cached
+// per request — getResolvedMatches is itself cached, so this is near-free.
+const getIndexes = cache(async (): Promise<ScoreIndexes> => {
+  const pair = new Map<string, { matchId: string; team1Code: string }>();
+  const codesByMatch = new Map<
+    string,
+    { team1Code: string; team2Code: string }
+  >();
+  for (const m of await getResolvedMatches()) {
     if (!m.team1.resolved || !m.team2.resolved) continue;
-    map.set(pairKey(m.team1.code, m.team2.code), {
+    pair.set(pairKey(m.team1.code, m.team2.code), {
       matchId: m.id,
       team1Code: m.team1.code,
     });
+    codesByMatch.set(m.id, {
+      team1Code: m.team1.code,
+      team2Code: m.team2.code,
+    });
   }
-  return map;
-})();
-
-// Our matchId -> resolved code pair, for re-keying results by pair (overlay).
-const CODES_BY_MATCH: Map<string, { team1Code: string; team2Code: string }> =
-  (() => {
-    const map = new Map<string, { team1Code: string; team2Code: string }>();
-    for (const m of matchesData as Match[]) {
-      if (!m.team1.resolved || !m.team2.resolved) continue;
-      map.set(m.id, { team1Code: m.team1.code, team2Code: m.team2.code });
-    }
-    return map;
-  })();
+  return { pair, codesByMatch };
+});
 
 // ---- The Odds API /scores shape -------------------------------------------
 
@@ -88,14 +93,17 @@ function scoreOf(
 }
 
 /** Map scores events to `matchId -> MatchResult`, oriented to our fixtures. */
-function indexLive(events: ScoreEvent[]): Map<string, MatchResult> {
+function indexLive(
+  events: ScoreEvent[],
+  pair: ScoreIndexes["pair"],
+): Map<string, MatchResult> {
   const out = new Map<string, MatchResult>();
   for (const ev of events) {
     if (!ev.scores || ev.scores.length === 0) continue; // upcoming, no score yet
     const homeCode = codeForTeamName(ev.home_team ?? "");
     const awayCode = codeForTeamName(ev.away_team ?? "");
     if (!homeCode || !awayCode) continue;
-    const hit = PAIR_INDEX.get(pairKey(homeCode, awayCode));
+    const hit = pair.get(pairKey(homeCode, awayCode));
     if (!hit) continue;
     const homeScore = scoreOf(ev.scores, ev.home_team);
     const awayScore = scoreOf(ev.scores, ev.away_team);
@@ -111,7 +119,9 @@ function indexLive(events: ScoreEvent[]): Map<string, MatchResult> {
 }
 
 /** Fetch the live scores window. {} on no key/quota or any error. */
-async function fetchLiveResults(): Promise<Map<string, MatchResult>> {
+async function fetchLiveResults(
+  pair: ScoreIndexes["pair"],
+): Promise<Map<string, MatchResult>> {
   const apiKey = process.env.ODDS_API_KEY;
   if (!apiKey) return new Map();
   try {
@@ -126,7 +136,7 @@ async function fetchLiveResults(): Promise<Map<string, MatchResult>> {
     if (!res.ok) return new Map();
     const events = (await res.json()) as ScoreEvent[];
     if (!Array.isArray(events)) return new Map();
-    return indexLive(events);
+    return indexLive(events, pair);
   } catch {
     return new Map();
   }
@@ -188,9 +198,10 @@ async function persistResults(entries: [string, MatchResult][]): Promise<void> {
  * read+persist runs once per request even with multiple callers.
  */
 export const getResults = cache(async (): Promise<Map<string, MatchResult>> => {
+  const { pair } = await getIndexes();
   const [stored, live] = await Promise.all([
     readStoredResults(),
-    fetchLiveResults(),
+    fetchLiveResults(pair),
   ]);
   const merged = new Map(stored);
   const toPersist: [string, MatchResult][] = [];
@@ -222,10 +233,13 @@ export interface PairResult extends MatchResult {
  * lack our match id (e.g. openfootball's LiveMatch in worldcup-live).
  */
 export async function getResultsByPair(): Promise<Map<string, PairResult>> {
-  const results = await getResults();
+  const [results, { codesByMatch }] = await Promise.all([
+    getResults(),
+    getIndexes(),
+  ]);
   const out = new Map<string, PairResult>();
   for (const [matchId, r] of results) {
-    const codes = CODES_BY_MATCH.get(matchId);
+    const codes = codesByMatch.get(matchId);
     if (!codes) continue;
     out.set(pairKey(codes.team1Code, codes.team2Code), { ...r, ...codes });
   }

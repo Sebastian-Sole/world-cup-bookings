@@ -9,7 +9,7 @@ import { RsvpPanel } from "@/components/match/rsvp-panel";
 import { WeatherPanel } from "@/components/match/weather-panel";
 import { getHostState, type HostState } from "@/lib/host";
 import { getInterest } from "@/lib/interest";
-import { getMatchById, getVenue } from "@/lib/matches";
+import { getResolvedMatchById, getVenue } from "@/lib/matches";
 import { getOddsByMatchId } from "@/lib/odds";
 import { getResults, type MatchResult } from "@/lib/scores";
 import type { InterestResponse } from "@/lib/types";
@@ -22,7 +22,7 @@ export async function generateMetadata({
   params,
 }: PageProps): Promise<Metadata> {
   const { id } = await params;
-  const match = getMatchById(id);
+  const match = await getResolvedMatchById(id);
   if (!match) return { title: "Match not found" };
   return {
     title: `${match.team1.display} v ${match.team2.display}`,
@@ -31,7 +31,7 @@ export async function generateMetadata({
 
 export default async function MatchPage({ params }: PageProps) {
   const { id } = await params;
-  const match = getMatchById(id);
+  const match = await getResolvedMatchById(id);
   if (!match) notFound();
 
   const venue = getVenue(match.venueId);

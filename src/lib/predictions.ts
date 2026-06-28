@@ -1,5 +1,5 @@
 import { sql } from "@/lib/db";
-import { getAllMatches, getMatchById } from "@/lib/matches";
+import { getMatchById, getResolvedMatches } from "@/lib/matches";
 import { getOddsByMatchId, oddsForPick } from "@/lib/odds";
 import type { Match } from "@/lib/types";
 import { getWorldCupData, type LiveMatch } from "@/lib/worldcup-live";
@@ -185,7 +185,7 @@ export async function getLeaderboard(): Promise<LeaderboardRow[]> {
   `) as RawPredictionRow[];
   if (rows.length === 0) return [];
 
-  const matches = getAllMatches();
+  const matches = await getResolvedMatches();
   const kickoff = new Map(matches.map((m) => [m.id, m.kickoffUtc]));
   const matchById = new Map(matches.map((m) => [m.id, m]));
   const wc = await getWorldCupData();

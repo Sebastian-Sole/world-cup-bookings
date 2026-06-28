@@ -1,6 +1,10 @@
-import matchesData from "@/data/matches.json";
 import { getResultsByPair, type PairResult, pairKey } from "@/lib/scores";
-import type { Match } from "@/lib/types";
+import {
+  codeForTeamName,
+  getRawFeed,
+  type RawFeed,
+  type RawMatch,
+} from "@/lib/worldcup-feed";
 
 /**
  * World Cup structure derived from openfootball's public-domain worldcup.json
@@ -9,9 +13,6 @@ import type { Match } from "@/lib/types";
  * real results are overlaid from The Odds API (see `scores.ts` / `applyResults`)
  * to compute standings. Everything is empty/zero until matches are played.
  */
-
-const SOURCE_URL =
-  "https://raw.githubusercontent.com/openfootball/worldcup.json/master/2026/worldcup.json";
 
 // ---- Types (the contract consumed by the World Cup + Player tabs) ----------
 
@@ -52,74 +53,6 @@ export interface WorldCupData {
   total: number;
 }
 
-// ---- openfootball raw shapes ----------------------------------------------
-
-interface RawMatch {
-  round?: string;
-  date?: string;
-  time?: string;
-  team1?: string;
-  team2?: string;
-  group?: string;
-  ground?: string;
-  score?: { ft?: [number, number]; ht?: [number, number] };
-}
-interface RawFeed {
-  name?: string;
-  matches?: RawMatch[];
-}
-
-// ---- Team name -> ISO3 code (for flags) ------------------------------------
-
-/** Normalize a team name for tolerant matching across naming variants. */
-function norm(name: string): string {
-  return name
-    .toLowerCase()
-    .normalize("NFD")
-    .replace(/[̀-ͯ]/g, "") // strip accents
-    .replace(/[^a-z0-9]/g, ""); // strip spaces/punctuation
-}
-
-/**
- * Build display-name -> code from our own fixtures (matches.json already pairs
- * each resolved team's display with its ISO3 code). A few aliases cover
- * openfootball spelling variants that differ from our display strings.
- */
-const NAME_TO_CODE: Map<string, string> = (() => {
-  const map = new Map<string, string>();
-  for (const m of matchesData as Match[]) {
-    for (const t of [m.team1, m.team2]) {
-      if (t.resolved) map.set(norm(t.display), t.code);
-    }
-  }
-  const aliases: Record<string, string> = {
-    bosniaherzegovina: "BIH",
-    bosniaandherzegovina: "BIH",
-    cotedivoire: "CIV",
-    ivorycoast: "CIV",
-    drcongo: "COD",
-    congodr: "COD",
-    capeverde: "CPV",
-    caboverde: "CPV",
-    southkorea: "KOR",
-    korearepublic: "KOR",
-    usa: "USA",
-    unitedstates: "USA",
-    iranislamicrepublic: "IRN",
-  };
-  for (const [k, v] of Object.entries(aliases)) if (!map.has(k)) map.set(k, v);
-  return map;
-})();
-
-function codeFor(teamName: string): string | null {
-  return NAME_TO_CODE.get(norm(teamName)) ?? null;
-}
-
-/** Public: ISO3 code for a team name (for odds matching / shared use), or null. */
-export function codeForTeamName(teamName: string): string | null {
-  return codeFor(teamName);
-}
-
 // ---- Parsing / aggregation (pure, unit-testable) ---------------------------
 
 function groupLetter(raw: string | undefined): string | null {
@@ -138,8 +71,8 @@ function toLiveMatch(rm: RawMatch): LiveMatch {
     ground: rm.ground ?? "",
     team1Name: rm.team1 ?? "",
     team2Name: rm.team2 ?? "",
-    team1Code: codeFor(rm.team1 ?? ""),
-    team2Code: codeFor(rm.team2 ?? ""),
+    team1Code: codeForTeamName(rm.team1 ?? ""),
+    team2Code: codeForTeamName(rm.team2 ?? ""),
     played,
     score1: played ? (ft?.[0] ?? null) : null,
     score2: played ? (ft?.[1] ?? null) : null,
@@ -149,7 +82,7 @@ function toLiveMatch(rm: RawMatch): LiveMatch {
 function emptyRow(name: string): GroupRow {
   return {
     name,
-    code: codeFor(name),
+    code: codeForTeamName(name),
     played: 0,
     won: 0,
     drawn: 0,
@@ -306,13 +239,12 @@ export async function getWorldCupData(): Promise<WorldCupData> {
   // Real results (final scores) come from The Odds API and are overlaid onto
   // openfootball's fixture skeleton. Both are fetched concurrently; results
   // degrade to an empty map on any failure, so the fixtures still render.
-  const [feedRes, results] = await Promise.all([
-    fetch(SOURCE_URL, { next: { revalidate: 600 } }).catch(() => null),
+  const [feed, results] = await Promise.all([
+    getRawFeed().catch(() => null),
     getResultsByPair().catch(() => new Map<string, PairResult>()),
   ]);
   try {
-    if (!feedRes || !feedRes.ok) return EMPTY;
-    const feed = (await feedRes.json()) as RawFeed;
+    if (!feed) return EMPTY;
     return parseWorldCup(feed, results);
   } catch {
     return EMPTY;

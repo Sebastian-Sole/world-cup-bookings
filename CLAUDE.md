@@ -27,10 +27,10 @@ Next.js 16 (App Router, RSC), React 19, TypeScript, Tailwind v4 (monochrome them
 
 Three independent data sources, no shared runtime coupling (see `BUILD_PLAN.md` for the original design):
 
-- **Static, committed** — `src/data/{matches,venues,climate-normals}.json`. **Fixtures only: no scores, goals, or player data.** Imported directly into Server Components (no fetch/DB). Read via `src/lib/matches.ts`.
+- **Static, committed** — `src/data/{matches,venues,climate-normals}.json`. **Fixtures only: no scores, goals, or player data.** Imported directly into Server Components (no fetch/DB). Read via `src/lib/matches.ts`. Knockout fixtures ship as TBD placeholders (`2A`, `W74`, …, `resolved: false`) and are **resolved at runtime** — they are NOT hand-edited. `getResolvedMatches()` / `getResolvedMatchById()` overlay the real qualifiers from openfootball's live feed (joined by match `num`, via `src/lib/worldcup-feed.ts`), rolling forward round by round as the bracket fills in. The home + match pages and the odds/score pair indexes all read the resolved view, so knockout games get teams, odds, and scores automatically; never throws (falls back to the static placeholders).
 - **Live, external** —
   - **Weather:** Open-Meteo, server-side only in `src/lib/weather.ts` (forecast within ~16 days, else committed climate normals). **Weather is always for Oslo** (where they watch), not the venue.
-  - **Stats:** openfootball `worldcup.json` (public-domain, keyless) in `src/lib/worldcup-live.ts` — live standings, top scorers, knockout fixtures, cached `next: { revalidate: 600 }`. Empty until matches are played (June 11 2026+).
+  - **Stats:** openfootball `worldcup.json` (public-domain, keyless), fetched once in `src/lib/worldcup-feed.ts` (the shared feed + team-name→ISO3 map, cached `next: { revalidate: 600 }`) and shaped into standings/bracket by `src/lib/worldcup-live.ts`. Same feed drives runtime knockout resolution (above). Empty until matches are played (June 11 2026+).
 - **Shared mutable state** — Neon via the `@neondatabase/serverless` HTTP driver. Tables: `rsvps`, `host_status` (+`comment`), `us_stats`. Accessed in `src/lib/{interest,host,stats}.ts`.
 
 ### Routes

@@ -5,16 +5,16 @@ import { HostProvider } from "@/components/host-provider";
 import { getHostState, type HostState } from "@/lib/host";
 import { getCounts } from "@/lib/interest";
 import {
-  getAllMatches,
   getAllVenues,
   getGroups,
   getKnockoutRounds,
+  getResolvedMatches,
 } from "@/lib/matches";
 import type { InterestCounts, MatchWeather } from "@/lib/types";
 import { getWeatherForMatches } from "@/lib/weather";
 
 export default async function Home() {
-  const matches = getAllMatches();
+  const matches = await getResolvedMatches();
   const venues = getAllVenues();
   const groups = getGroups();
   const knockoutRounds = getKnockoutRounds();

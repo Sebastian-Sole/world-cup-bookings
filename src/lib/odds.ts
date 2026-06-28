@@ -1,6 +1,6 @@
-import matchesData from "@/data/matches.json";
-import type { Match } from "@/lib/types";
-import { codeForTeamName } from "@/lib/worldcup-live";
+import { cache } from "react";
+import { getResolvedMatches } from "@/lib/matches";
+import { codeForTeamName } from "@/lib/worldcup-feed";
 
 /**
  * Head-to-head (home/draw/away) decimal odds per match, from The Odds API
@@ -29,16 +29,20 @@ const SPORT = "soccer_fifa_world_cup";
 const ODDS_REVALIDATE_SECONDS = 6 * 60 * 60;
 
 // Resolved-team code pair ("ARG|BRA", sorted) -> { matchId, team1Code } so we
-// can align a bookmaker event's home/away to our team1/team2 orientation.
-const PAIR_INDEX: Map<string, { matchId: string; team1Code: string }> = (() => {
-  const map = new Map<string, { matchId: string; team1Code: string }>();
-  for (const m of matchesData as Match[]) {
-    if (!m.team1.resolved || !m.team2.resolved) continue;
-    const key = [m.team1.code, m.team2.code].sort().join("|");
-    map.set(key, { matchId: m.id, team1Code: m.team1.code });
-  }
-  return map;
-})();
+// can align a bookmaker event's home/away to our team1/team2 orientation. Built
+// from the RESOLVED fixtures so knockout matchups (resolved from the live feed)
+// get priced too, not just the group stage. React-cached per request.
+const getPairIndex = cache(
+  async (): Promise<Map<string, { matchId: string; team1Code: string }>> => {
+    const map = new Map<string, { matchId: string; team1Code: string }>();
+    for (const m of await getResolvedMatches()) {
+      if (!m.team1.resolved || !m.team2.resolved) continue;
+      const key = [m.team1.code, m.team2.code].sort().join("|");
+      map.set(key, { matchId: m.id, team1Code: m.team1.code });
+    }
+    return map;
+  },
+);
 
 interface OddsEvent {
   home_team?: string;
@@ -60,13 +64,16 @@ function mean(xs: number[]): number | null {
  * Map The Odds API events to `matchId -> MatchOdds`, oriented to our fixtures.
  * Averages each outcome's decimal price across all bookmakers offering h2h.
  */
-function indexEvents(events: OddsEvent[]): Record<string, MatchOdds> {
+function indexEvents(
+  events: OddsEvent[],
+  pairIndex: Map<string, { matchId: string; team1Code: string }>,
+): Record<string, MatchOdds> {
   const out: Record<string, MatchOdds> = {};
   for (const ev of events) {
     const homeCode = codeForTeamName(ev.home_team ?? "");
     const awayCode = codeForTeamName(ev.away_team ?? "");
     if (!homeCode || !awayCode) continue;
-    const hit = PAIR_INDEX.get([homeCode, awayCode].sort().join("|"));
+    const hit = pairIndex.get([homeCode, awayCode].sort().join("|"));
     if (!hit) continue;
 
     const homePrices: number[] = [];
@@ -112,13 +119,14 @@ export async function getOddsByMatchId(): Promise<Record<string, MatchOdds>> {
     url.searchParams.set("markets", "h2h");
     url.searchParams.set("oddsFormat", "decimal");
 
-    const res = await fetch(url, {
-      next: { revalidate: ODDS_REVALIDATE_SECONDS },
-    });
+    const [res, pairIndex] = await Promise.all([
+      fetch(url, { next: { revalidate: ODDS_REVALIDATE_SECONDS } }),
+      getPairIndex(),
+    ]);
     if (!res.ok) return {};
     const events = (await res.json()) as OddsEvent[];
     if (!Array.isArray(events)) return {};
-    return indexEvents(events);
+    return indexEvents(events, pairIndex);
   } catch {
     return {};
   }
